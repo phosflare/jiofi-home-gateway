@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+pidfile=/var/run/jmr-cloudflared.pid
+case "$1" in
+  start)
+    if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then exit 0; fi
+    "$0" run </dev/null >/var/log/jmr-cloudflared.log 2>&1 &
+    echo "$!" > "$pidfile"
+    ;;
+  run)
+    until ip route show default dev wlan0 2>/dev/null | grep -q '^default'; do sleep 5; done
+    grep -q ' /media/card ' /proc/mounts || mount /media/card
+    test -x /media/card/jmr-cloudflare/cloudflared
+    printf '%s  %s\n' "$(cat /etc/jmr-cloudflare.sha256)" /media/card/jmr-cloudflare/cloudflared | sha256sum -c
+    test -s /etc/jmr-cloudflare.token
+    while [ "$(date +%Y)" -lt 2026 ]; do
+      ntpd -n -q -p 162.159.200.1 -p 162.159.200.123 &
+      ntppid=$!
+      for count in 1 2 3 4 5 6 7 8 9 10 11 12; do
+        [ "$(date +%Y)" -lt 2026 ] || break
+        sleep 5
+      done
+      kill "$ntppid" 2>/dev/null || :
+      [ "$(date +%Y)" -ge 2026 ] || sleep 5
+    done
+    exec /media/card/jmr-cloudflare/cloudflared tunnel --no-autoupdate run --token-file /etc/jmr-cloudflare.token
+    ;;
+  stop)
+    if [ -f "$pidfile" ]; then
+      kill "$(cat "$pidfile")" 2>/dev/null || :
+      rm -f "$pidfile"
+    fi
+    ;;
+  *) exit 1 ;;
+esac

@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+case "$1" in
+start)
+  "$0" connect boot </dev/null >/var/log/jmr-wifi.log 2>&1 &
+  ;;
+connect)
+  case "${2:-}" in boot) sleep 25 ;; esac
+  if [ -x /etc/init.d/jmr-usb-only ]; then /etc/init.d/jmr-usb-only stop; fi
+  if iw dev wlan0 info 2>/dev/null | grep -q 'type AP'; then
+    # The vendor command can return failure once another boot task has stopped the AP.
+    internet -l en -a wlan_disable || :
+    sleep 5
+  fi
+  attempt=0
+  until iw dev wlan0 info 2>/dev/null | grep -q 'type managed'; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -gt 8 ]; then
+      echo 'Wi-Fi driver did not enter client mode.' >&2
+      exit 1
+    fi
+    if [ ! -e /sys/class/net/wlan0 ]; then modprobe wlan con_mode=0 || :; fi
+    sleep 2
+  done
+  ip link set wlan0 up
+  if [ -f /var/run/jmr-wpa.pid ]; then
+    kill "$(cat /var/run/jmr-wpa.pid)" 2>/dev/null || :
+    rm -f /var/run/jmr-wpa.pid
+    sleep 1
+  fi
+  : > /var/log/jmr-wpa.log
+  chmod 600 /var/log/jmr-wpa.log
+  umask 077
+  config=/var/run/jmr-wifi-bootstrap.conf
+  trap 'rm -f "$config"' EXIT
+  sed '/^network={/a\ disabled=1' /etc/jmr-wifi.conf > "$config"
+  wpa_supplicant -B -P /var/run/jmr-wpa.pid -i wlan0 -D nl80211 -c "$config" -f /var/log/jmr-wpa.log
+  cli() { wpa_cli -p /var/run/jmr-wpa -i wlan0 "$@"; }
+  ssid="$(cli list_networks | awk -F '\t' '$1=="0" {print $2; exit}')"
+  test -n "$ssid"
+  # Populate the stock supplicant's cache through the driver, then select a BSS.
+  target=
+  for attempt in 1 2 3; do
+    iw dev wlan0 scan >/dev/null 2>&1 || :
+    sleep 1
+    target="$(cli scan_results | awk -F '\t' -v ssid="$ssid" '$5==ssid && $4 ~ /WPA2-PSK/ && (!found || $3>best) {found=1; best=$3; bssid=$1} END {print bssid}')"
+    [ -z "$target" ] || break
+  done
+  test -n "$target"
+  cli select_network 0 | grep -qx OK
+  cli bssid 0 "$target" | grep -qx OK
+  cli roam "$target" | grep -qx OK
+  count=16
+  while ! cli status 2>/dev/null | grep -qx 'wpa_state=COMPLETED'; do
+    count=$((count - 1))
+    [ "$count" -gt 0 ] || exit 1
+    sleep 2
+  done
+  udhcpc -n -i wlan0 -p /var/run/jmr-udhcpc.pid -s /etc/jmr-wifi-dhcp -t 5 -T 3
+  ;;
+stop)
+  for pidfile in /var/run/jmr-udhcpc.pid /var/run/jmr-wpa.pid; do
+    if [ -f "$pidfile" ]; then kill "$(cat "$pidfile")" 2>/dev/null || :; rm -f "$pidfile"; fi
+  done
+  ip link set wlan0 down 2>/dev/null || :
+  ;;
+*) exit 1 ;;
+esac

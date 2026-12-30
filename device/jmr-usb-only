@@ -1,0 +1,23 @@
+#!/bin/sh
+# Wait for the vendor AP manager, then turn off the hotspot.
+case "$1" in
+  start)
+    "$0" monitor </dev/null >/dev/null 2>&1 &
+    echo "$!" > /var/run/jmr-usb-only.pid
+    ;;
+  monitor)
+    while :; do
+      if iw dev wlan0 info 2>/dev/null | grep -q 'type AP'; then
+        internet -l en -a wlan_disable || :
+      fi
+      sleep 15
+    done
+    ;;
+  stop)
+    if [ -f /var/run/jmr-usb-only.pid ]; then
+      kill "$(cat /var/run/jmr-usb-only.pid)" 2>/dev/null || :
+      rm -f /var/run/jmr-usb-only.pid
+    fi
+    ;;
+  *) exit 1 ;;
+esac
